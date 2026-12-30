@@ -772,7 +772,7 @@ class Export:
         for s in self.SIDE:
             if self.canon(s.get("k")) != k:
                 continue
-            if not self.living and side_protected(s.get("n", ""), self.now):
+            if not self.living and (side_protected(s.get("n", ""), self.now) or side_protected(s.get("y", ""), self.now)):   # rok jen v y
                 self.stats["side_skipped"] += 1
                 continue
             L += gtext(1, "NOTE", "Příbuzný: " + s.get("n", "") + (" – " + s["t"] if s.get("t") else ""))

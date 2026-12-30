@@ -165,7 +165,7 @@ def main():
                 err.append(f"boční příbuzný '{s.get('n')}' cituje neexistující zápis '{r}'")
         if not (s.get("t") or "").strip():
             warn.append(f"boční příbuzný '{s.get('n')}' nemá text (t) – na webu bude jen jméno")
-        # nepovinná pole pro záložku Strom (vztah, y, st, sex, partner)
+        # pole pro záložku Strom (vztah, y, st, sex, partner)
         if s.get("vztah") not in (None, "sourozenec", "dite", "manzel", "pribuzny"):
             err.append(f"boční příbuzný '{s.get('n')}': neznámý vztah '{s.get('vztah')}' "
                        "(sourozenec / dite / manzel / pribuzny)")
@@ -177,6 +177,12 @@ def main():
             warn.append(f"boční příbuzný '{s.get('n')}' je 'doc', ale necituje žádný zápis (r)")
         if s.get("vztah") == "dite" and s.get("k") == 1:
             err.append(f"boční příbuzný '{s.get('n')}': vztah 'dite' u výchozí osoby nedává smysl")
+    # jedna souhrnná hláška: starší projekty mají bez vztahu stovky záznamů
+    bez = [s for s in SIDE if not s.get("vztah")]
+    if bez:
+        warn.append(f"příbuzní bez pole vztah: {len(bez)} z {len(SIDE)} – ve stromu na webu nebudou; doplň vztah, sex a st "
+                    "podle toho, co je zapsané (reference/data.md → SIDE): "
+                    + "; ".join(f"{s.get('n')} (k={s.get('k')})" for s in bez[:5]) + (" …" if len(bez) > 5 else ""))
     # nepovinné dějinné události pro pohled „V čase“ (data/historie.json)
     hist = jload("historie.json", {})
     mista = jload("mista.json", {})
