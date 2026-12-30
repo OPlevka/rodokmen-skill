@@ -201,6 +201,8 @@ nebo složku na místě zálohy skript odmítne s hláškou POZOR a soubory za n
 Starou šablonu přihlášení `export_web.py` odmítne s výzvou k aktualizaci.
 
 ## Strom a „V čase“
+U každého člověka i spojnice je vidět stav (doloženo, pravděpodobné, od rodiny); „větev nejistá“ = osoba je doložená, ale cesta
+k ní vede přes nedoloženého předka. Směr (svisle, vodorovně) si volí návštěvník.
 Záložka Strom ukáže předky i příbuzné ze `SIDE` s polem `vztah` (`data.md`). Přepínač „V čase“ (`/strom/?pohled=cas`) nakreslí
 životy jako pruhy a za ně dějinné události z `data/historie.json` (smaž, uprav nebo přidej vlastní; `mista` omezí událost na
 obce z `mista.json`). Ze stejných dat je na stránce osoby „Co zažil/a“. Hlášky `ČAS:` z `npm run data` ukazují nečitelná
