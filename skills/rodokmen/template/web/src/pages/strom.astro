@@ -14,6 +14,7 @@ const rootName = strom.nodes.find((n) => n.id === strom.root)?.n.split(' ')[0] ?
 const counts = {
   anc: strom.nodes.filter((n) => n.k).length,
   rel: strom.nodes.filter((n) => !n.k).length,
+  sib: strom.nodes.filter((n) => n.vztah === 'sourozenec' || n.vztah === 'dite').length,
   st: (t) => strom.nodes.filter((n) => n.k > 1 && stav(n).trida === t).length,
 };
 ---
@@ -54,7 +55,8 @@ const counts = {
           <button type="button" class="ft-mode-b" data-smer="svisle" aria-pressed="true" title="Předci nahoře, potomci dole">↑ Svisle</button>
           <button type="button" class="ft-mode-b" data-smer="vodorovne" aria-pressed="false" title="Předci vpravo, potomci vlevo">→ Vodorovně</button>
         </div>
-        <label class="ft-check"><input type="checkbox" id="ft-sibs" /> Sourozenci předků</label>
+        <label class:list={['ft-check', { 'je-prazdny': !counts.sib }]} title={counts.sib ? 'Ukáže u předků i jejich sourozence' : 'V datech zatím není žádný sourozenec s vyplněným vztahem'}>
+          <input type="checkbox" id="ft-sibs" disabled={!counts.sib} /> Sourozenci předků ({counts.sib})</label>
         <span class="ft-view-acts">
           <button type="button" class="ft-btn ft-btn-s" data-v="all">Rozbalit vše</button>
           <button type="button" class="ft-btn ft-btn-s" data-v="reset">Výchozí</button>
@@ -611,7 +613,7 @@ const counts = {
       const mu = maxUp(focus), md = maxDown(focus);
       outUp.textContent = mu && depthUp >= mu ? `vše (${mu})` : String(Math.min(depthUp, mu));
       outDown.textContent = md && depthDown >= md ? `vše (${md})` : String(Math.min(depthDown, md));
-      sibsBox.checked = ancSibs;
+      sibsBox.checked = ancSibs && !sibsBox.disabled;
     }
     const clearBranches = () => { upOpen.clear(); upClosed.clear(); downOpen.clear(); downClosed.clear(); };
     viewEl.addEventListener('click', (e) => {
@@ -1015,6 +1017,7 @@ const counts = {
   .ft-sbtn:active { transform: translateY(1px); }
   .ft-sbtn:focus-visible, .ft-check input:focus-visible { outline: 3px solid var(--ft-focus); outline-offset: 2px; }
   .ft-check { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: var(--ink); }
+  .ft-check.je-prazdny { opacity: 0.55; cursor: default; }
   .ft-check input { width: 1rem; height: 1rem; accent-color: var(--ft-ink); margin: 0; }
   .ft-view-acts { display: flex; gap: 0.3rem; }
   .ft-btn-s { font-size: 0.82rem; padding: 0.28rem 0.6rem; }
