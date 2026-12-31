@@ -38,8 +38,8 @@ const she = p.sex === 'F';
     <span class="chip">{p.rel}</span>
     {line && <a class="chip" href={href.line(line.slug)}><span class="dot" style={`background:${line.color}`}></span>rod {line.name}</a>}
     <span class={`chip ${statusClass(p.st)}`}>{p.status}</span>
-    <a class="chip" href={`/strom/#${p.slug}`}>Ukázat ve stromu</a>
-  </div>
+    </div>
+  <p><a class="btn" href={`/strom/?osoba=${p.slug}`}>Zobrazit ve stromu →</a></p>
 
   {p.also.length > 0 && (
     <p class="note">V rodokmenu dvakrát – pedigree collapse: je předkem přes {p.children.map((c, i) => <>{i > 0 && ' i přes '}<PersonLink slug={c} /></>)}.

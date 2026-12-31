@@ -4,6 +4,7 @@
 import Base from '../layouts/Base.astro';
 import strom from '../generated/strom.json';
 import { lines } from '../lib/data.js';
+import { stav } from '../lib/strom-stav.js';
 
 const payload = {
   ...strom,
@@ -13,6 +14,8 @@ const rootName = strom.nodes.find((n) => n.id === strom.root)?.n.split(' ')[0] ?
 const counts = {
   anc: strom.nodes.filter((n) => n.k).length,
   rel: strom.nodes.filter((n) => !n.k).length,
+  sib: strom.nodes.filter((n) => n.vztah === 'sourozenec' || n.vztah === 'dite').length,
+  st: (t) => strom.nodes.filter((n) => n.k > 1 && stav(n).trida === t).length,
 };
 ---
 <Base title="Rodinný strom" full>
@@ -48,7 +51,12 @@ const counts = {
           <output class="ft-step-v" id="ft-down" aria-live="polite">1</output>
           <button type="button" class="ft-sbtn" data-v="down+" aria-label="Více generací potomků">+</button>
         </div>
-        <label class="ft-check"><input type="checkbox" id="ft-sibs" /> Sourozenci předků</label>
+        <div class="ft-mode ft-smer" role="group" aria-label="Směr stromu">
+          <button type="button" class="ft-mode-b" data-smer="svisle" aria-pressed="true" title="Předci nahoře, potomci dole">↑ Svisle</button>
+          <button type="button" class="ft-mode-b" data-smer="vodorovne" aria-pressed="false" title="Předci vpravo, potomci vlevo">→ Vodorovně</button>
+        </div>
+        <label class:list={['ft-check', { 'je-prazdny': !counts.sib }]} title={counts.sib ? 'Ukáže u předků i jejich sourozence' : 'V datech zatím není žádný sourozenec s vyplněným vztahem'}>
+          <input type="checkbox" id="ft-sibs" disabled={!counts.sib} /> Sourozenci předků ({counts.sib})</label>
         <span class="ft-view-acts">
           <button type="button" class="ft-btn ft-btn-s" data-v="all">Rozbalit vše</button>
           <button type="button" class="ft-btn ft-btn-s" data-v="reset">Výchozí</button>
@@ -64,9 +72,10 @@ const counts = {
         </div>
         <div class="ft-rows" aria-hidden="true"></div>
         <ul class="ft-legend" aria-label="Vysvětlivky">
-          <li><span class="ft-sw ft-sw-anc"></span>Přímý předek</li>
-          <li><span class="ft-sw ft-sw-rel"></span>Příbuzný</li>
-          <li><i>Kurzíva</i>: pravděpodobné nebo od rodiny</li>
+          <li class="s-doc"><span class="ft-sw"></span>✓ doloženo matrikou <b>{counts.st('doc')}</b></li>
+          <li class="s-prob"><span class="ft-sw"></span>? pravděpodobné <b>{counts.st('prob')}</b></li>
+          <li class="s-fam"><span class="ft-sw"></span>⌂ od rodiny <b>{counts.st('fam')}</b></li>
+          {counts.rel > 0 && <li><span class="ft-sw ft-sw-rel"></span>příbuzný (bez barevného pruhu)</li>}
           <li class="ft-legend-n">{counts.anc} předků a {counts.rel} příbuzných</li>
         </ul>
       </div>
@@ -79,6 +88,7 @@ const counts = {
 
   <script>
     import { Timeline, type CasData } from '../lib/strom-cas';
+    import { stav, nejisteVetve, spojnice } from '../lib/strom-stav.js';
     import { zazil, regionsOf, when, DRUH } from '../lib/cas-dejiny';
     type Node = {
       id: string; n: string; nf?: string; y?: string; st: string; sex: 'M' | 'F'; k?: number; rel?: string; line?: string;
@@ -88,7 +98,9 @@ const counts = {
     type Data = { root: string; nodes: Node[]; lines: Record<string, { name: string; color: string }> };
     const data: Data = JSON.parse(document.getElementById('ft-data')!.textContent!);
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const nejiste = nejisteVetve(data);
     const STATUS: Record<string, string> = { doc: 'doloženo matrikou', prob: 'pravděpodobné', fam: 'údaj od rodiny', mh: 'z cizího rodokmenu', unk: 'neznámé' };
+    const stavPopis = (n: Node) => `${stav(n).znak} ${stav(n).popis}${nejiste.has(n.id) ? ', větev nejistá' : ''}`.trim();
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
     // ---------- vazby ----------
@@ -130,9 +142,20 @@ const counts = {
     const rowsEl = document.querySelector<HTMLElement>('.ft-rows')!;
     const togglesEl = document.querySelector<HTMLElement>('.ft-toggles')!;
     const panel = document.querySelector<HTMLElement>('.ft-panel')!;
-    const W = 176, H = 66, GW = 152, TW = 128, GH = 56, GAP = 18, SPG = 58, ROW = 64, STEP = H + ROW, BLOCKGAP = 28;
+    // Rozložení se počítá vždy svisle (řady = generace nad sebou). Vodorovný strom je tentýž výpočet s prohozenými rozměry
+    // karet, otočený až při kreslení: bod (x, y) → (−y, x), tedy předci vpravo a otec nahoře.
+    type Smer = 'svisle' | 'vodorovne';
+    const ROZMERY = {
+      svisle: { W: 176, H: 82, GW: 156, TW: 148, GH: 76, GAP: 18, SPG: 58, ROW: 68, BG: 30 },
+      vodorovne: { W: 68, H: 212, GW: 68, TW: 68, GH: 212, GAP: 12, SPG: 34, ROW: 84, BG: 20 },
+    };
+    let smer: Smer = 'svisle';
+    let { W, H, GW, TW, GH, GAP, SPG, ROW, BG } = ROZMERY[smer], STEP = H + ROW;
+    const bod = (x: number, y: number): [number, number] => (smer === 'svisle' ? [x, y] : [-y, x]);
+    const naPlatne = (b: Box): Box => (smer === 'svisle' ? b : { x: -(b.y + b.h), y: b.x, w: b.h, h: b.w });
     const cards = new Map<string, HTMLButtonElement>();
-    let focus: Node = byId.get(data.root)!;
+    let focus: Node = byId.get(data.root)!;   // kořen: od něj se strom kreslí
+    let vybrana: Node = focus;                // osoba v panelu; vybrat jde kohokoli, aniž by se strom přestavěl
     let view = { x: 0, y: 0, s: 1 }, userZoom = false;
     let rowF: Node[] = [];
     let animating = false;   // první vykreslení bez animace: obsah je vidět hned, i když stránka běží na pozadí
@@ -143,11 +166,19 @@ const counts = {
     let depthUp = DEF.up, depthDown = DEF.down, ancSibs = DEF.sibs;
     try {
       const s = JSON.parse(localStorage.getItem('ft-rozsah') ?? 'null');
-      if (s) { depthUp = s.up ?? DEF.up; depthDown = s.down ?? DEF.down; ancSibs = s.sibs ?? DEF.sibs; }
+      if (s) { if (s.smer in ROZMERY) smer = s.smer; depthUp = s.up ?? DEF.up; depthDown = s.down ?? DEF.down; ancSibs = s.sibs ?? DEF.sibs; }
     } catch { /* bez úložiště platí výchozí rozsah */ }
     const saveRange = () => {
-      try { localStorage.setItem('ft-rozsah', JSON.stringify({ up: depthUp, down: depthDown, sibs: ancSibs })); } catch { /* nevadí */ }
+      try { localStorage.setItem('ft-rozsah', JSON.stringify({ up: depthUp, down: depthDown, sibs: ancSibs, smer })); } catch { /* nevadí */ }
     };
+    function nastavSmer(novy: Smer) {
+      smer = novy;
+      ({ W, H, GW, TW, GH, GAP, SPG, ROW, BG } = ROZMERY[smer]);
+      STEP = H + ROW;
+      canvas.classList.toggle('je-vodorovne', smer === 'vodorovne');
+      document.querySelectorAll('[data-smer]').forEach((b) => b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.smer === smer)));
+    }
+    nastavSmer(smer);
     const upOpen = new Set<string>(), upClosed = new Set<string>(), downOpen = new Set<string>(), downClosed = new Set<string>();
     const showUp = (n: Node, g: number) => !upClosed.has(n.id) && (upOpen.has(n.id) || g < depthUp);
     const showDown = (n: Node, d: number) => !downClosed.has(n.id) && (downOpen.has(n.id) || d < depthDown);
@@ -175,7 +206,7 @@ const counts = {
         el.type = 'button';
         el.className = animating ? 'ft-card is-new' : 'ft-card';
         el.dataset.id = n.id;
-        el.addEventListener('click', () => { if (!dragged) go(n.id); });
+        el.addEventListener('click', () => { if (!dragged) vyber(n.id); });
         stage.insertBefore(el, togglesEl);
         cards.set(n.id, el);
       }
@@ -184,8 +215,10 @@ const counts = {
       el.innerHTML =
         `<span class="ft-name">${esc(n.n)}</span>` +
         `<span class="ft-years">${esc(n.y || ' ')}</span>` +
+        `<span class="ft-stav">${stavPopis(n)}</span>` +
         (line ? `<span class="ft-rod" style="--c:${line.color}" title="rod ${esc(line.name)}"></span>` : '');
-      el.setAttribute('aria-label', `${n.n}${n.y ? ', ' + n.y : ''}${n.k ? ', přímý předek' : ''}`);
+      el.setAttribute('aria-label', `${n.n}${n.y ? ', ' + n.y : ''}${n.k ? ', přímý předek' : ''}, ${STATUS[n.st] ?? 'neznámé'}${nejiste.has(n.id) ? ', větev nejistá' : ''}`);
+      el.title = nejiste.has(n.id) ? 'Osoba je doložená, ale spojení s rodem vede přes pravděpodobného předka' : '';
       return el;
     }
 
@@ -195,15 +228,15 @@ const counts = {
     function place(n: Node, x: number, y: number, small = false, w = small ? GW : W) {
       const el = card(n);
       el.classList.toggle('is-small', small);
-      el.classList.toggle('is-tiny', w === TW);
+      el.classList.toggle('is-tiny', smer === 'svisle' && w === TW);
       el.classList.toggle('is-anc', !!n.k);
       el.classList.toggle('is-rel', !n.k);
-      el.classList.toggle('is-unsure', uncertain(n));
+      for (const t of ['doc', 'prob', 'fam', 'unk']) el.classList.toggle(`s-${t}`, stav(n).trida === t);
       el.classList.toggle('is-focus', n === focus);
-      el.style.setProperty('--x', x + 'px');
-      el.style.setProperty('--y', y + 'px');
-      el.tabIndex = n === focus ? 0 : -1;
-      const b = { x, y, w, h: small ? GH : H };
+      el.classList.toggle('is-vybrana', n === vybrana && n !== focus);
+      const b = { x, y, w, h: small ? GH : H }, p = naPlatne(b);
+      for (const [v, px] of [['--x', p.x], ['--y', p.y], ['--w', p.w], ['--h', p.h]] as const) el.style.setProperty(v, px + 'px');
+      el.tabIndex = n === vybrana ? 0 : -1;
       placed.set(n.id, b);
       return b;
     }
@@ -220,21 +253,35 @@ const counts = {
     const DOWNNAME = ['', 'Děti', 'Vnoučata', 'Pravnoučata'];
     let paths: string[] = [], labels: string[] = [], toggles: string[] = [], rowLabels = new Map<number, string>();
 
-    function couple(a: Box, b: Box, na: Node, nb: Node) {   // čára mezi manželi se značkou × a rokem sňatku
-      const [l, r] = a.x < b.x ? [a, b] : [b, a];
+    // čára mezi manželi se značkou × a rokem sňatku; u rodičů (`rodice`) má každá půlka stav toho z nich, ke komu vede
+    function couple(a: Box, b: Box, na: Node, nb: Node, rodice = false) {
+      const [l, r, nl, nr] = a.x < b.x ? [a, b, na, nb] : [b, a, nb, na];
       const y = l.y + l.h / 2;
-      paths.push(`<path class="ft-sp" d="M${l.x + l.w} ${y}H${r.x}"/>`);
+      const mx = (l.x + l.w + r.x) / 2;
+      if (rodice) paths.push(`<path class="s-${stav(nl).trida}" d="M${l.x + l.w} ${y}H${mx}"/><path class="s-${stav(nr).trida}" d="M${r.x} ${y}H${mx}"/>`);
+      else paths.push(`<path class="ft-sp" d="M${l.x + l.w} ${y}H${r.x}"/>`);
       const my = marriageYear(na, nb);
-      labels.push(`<text class="ft-x" x="${(l.x + l.w + r.x) / 2}" y="${y - 7}">×${my ? ' ' + my : ''}</text>`);
-      return (l.x + l.w + r.x) / 2;
+      const [tx, ty] = smer === 'svisle' ? [mx, y - 7] : [-y + 8, mx + 4];
+      labels.push(`<text class="ft-x" x="${tx}" y="${ty}">×${my ? ' ' + my : ''}</text>`);
+      return mx;
     }
+    /** Tlačítka u karty: +N / − rozbalí nebo sbalí větev o generaci, „vše“ celou větev až na konec. */
     function toggle(dir: 'up' | 'down', n: Node, b: Box, open: boolean) {
       const total = dir === 'up' ? countUp(n) : countDown(n);
       if (!total) return;
-      const y = dir === 'up' ? b.y : b.y + b.h;
-      const what = dir === 'up' ? 'předky' : 'potomky';
-      toggles.push(`<button type="button" class="ft-tg${open ? ' is-open' : ''}" data-tg="${dir}" data-id="${n.id}" style="--x:${cx(b)}px;--y:${y}px"
-        aria-expanded="${open}" aria-label="${open ? 'Sbalit' : 'Rozbalit'} ${what}: ${esc(n.n)} (${total})" title="${open ? 'Sbalit' : 'Rozbalit'} ${what} (${total})">${open ? '−' : '+' + total}</button>`);
+      const y = dir === 'up' ? b.y : b.y + b.h, ven = dir === 'up' ? -1 : 1;
+      const jinde = dir === 'up' && !open && showUp(n, 0) ? parents(n).find((p) => placed.has(p.id)) : undefined;
+      const tlacitko = (posun: number, trida: string, data: string, popis: string, text: string) => {
+        const [px, py] = bod(cx(b), y + ven * posun);
+        toggles.push(`<button type="button" class="ft-tg${trida}" ${data} data-id="${n.id}" style="--x:${px}px;--y:${py}px" aria-label="${esc(popis)}" title="${esc(popis)}">${text}</button>`);
+      };
+      if (jinde) {   // předek, který je v rodokmenu víckrát, se kreslí jen jednou
+        tlacitko(0, '', `data-skok="${jinde.id}"`, `${jinde.n} už ve stromu je na jiném místě – ukázat`, '↪');
+        return;
+      }
+      const what = dir === 'up' ? 'předky' : 'potomky', dal = dir === 'up' ? parents(n) : children(n);
+      tlacitko(0, open ? ' is-open' : '', `data-tg="${dir}" aria-expanded="${open}"`, `${open ? 'Sbalit' : 'Rozbalit'} ${what}: ${n.n} (${total})`, open ? '−' : `+${total}`);
+      if (!open && total > dal.length) tlacitko(smer === 'svisle' ? 23 : 42, '', `data-tg="${dir}" data-vse aria-expanded="false"`, `Rozbalit celou větev: ${n.n} (${total})`, 'vše');
     }
 
     // --- rozložení: jednotka = skupina karet v jedné řadě (sourozenci, nebo osoba s manžely) + jednotky nad/pod ní.
@@ -244,7 +291,6 @@ const counts = {
       kind: 'up' | 'down' | 'focus'; row: number; members: Node[]; me: Node; xs: number[]; cw: number; small: boolean;
       kids: Unit[]; offs: number[]; links: Node[]; cwid: number;
     };
-    const BG = 30;   // mezera mezi sousedními větvemi
     const rowTop = (row: number) => (row >= 0 ? -row * STEP : -row * STEP + 8);
     const cardW = (u: Unit) => u.cwid;
     const memberBox = (u: Unit, i: number): [number, number] => [u.xs[i], u.xs[i] + cardW(u)];
@@ -326,13 +372,14 @@ const counts = {
       const kb = u.kids.map((k, i) => emit(k, ox + u.offs[i]));
       if (u.kids.length && u.kind !== 'down') {
         const pb = u.kids.map((k, i) => kb[i][k.members.indexOf(k.me)]);
-        const ax = pb.length === 2 ? couple(pb[0], pb[1], u.kids[0].me, u.kids[1].me) : cx(pb[0]);
+        const ax = pb.length === 2 ? couple(pb[0], pb[1], u.kids[0].me, u.kids[1].me, true) : cx(pb[0]);
+        const tridy = new Set(u.kids.map((k) => `s-${stav(k.me).trida}`)), kmen = tridy.size === 1 ? [...tridy][0] : '';
         const top = pb.length === 2 ? pb[0].y + pb[0].h / 2 : pb[0].y + pb[0].h;
-        for (const m of u.links) { const b = boxes[u.members.indexOf(m)]; paths.push(`<path d="${elbow(ax, top, cx(b), b.y, rowTop(u.row) - ROW / 2)}"/>`); }
+        for (const m of u.links) { const b = boxes[u.members.indexOf(m)]; paths.push(`<path class="${m.k ? kmen : `s-${stav(m).trida}`}" d="${elbow(ax, top, cx(b), b.y, rowTop(u.row) - ROW / 2)}"/>`); }
       }
       if (u.kids.length && u.kind === 'down') {
         const ax = ox + coupleMid(u), top = boxes.length > 1 ? y + H / 2 : y + H;
-        for (const b of kb.map((k) => k[0])) paths.push(`<path d="${elbow(ax, top, cx(b), b.y, rowTop(u.row - 1) - ROW / 2)}"/>`);
+        for (const [i, b] of kb.map((k) => k[0]).entries()) paths.push(`<path class="${spojnice(u.me, u.kids[i].me)}" d="${elbow(ax, top, cx(b), b.y, rowTop(u.row - 1) - ROW / 2)}"/>`);
       }
       if (u.kind !== 'focus') toggle(u.kind === 'up' ? 'up' : 'down', u.me, me, u.kids.length > 0);
       if (u.kind === 'up' && !rowLabels.has(u.row)) rowLabels.set(u.row, UPNAME[u.row] ?? `${u.row}. generace předků`);
@@ -371,7 +418,8 @@ const counts = {
       sps.forEach((s, i) => { const sb = fboxes[rowF.indexOf(s)]; couple(prev, sb, i ? sps[i - 1] : f, s); prev = sb; });
       toggle('up', f, fb, pk.length > 0);
       if (!pk.length && f.k && !parents(f).length) {
-        ghosts.push(`<div class="ft-ghost" style="--x:${cx(fb) - W / 2}px;--y:${-STEP}px">Rodiče zatím<br>neznámí</div>`);
+        const g = naPlatne({ x: cx(fb) - W / 2, y: -STEP, w: W, h: H });
+        ghosts.push(`<div class="ft-ghost" style="--x:${g.x}px;--y:${g.y}px;--w:${g.w}px;--h:${g.h}px">Rodiče zatím<br>neznámí</div>`);
         paths.push(`<path class="ft-dash" d="M${cx(fb)} ${-ROW}V0"/>`);
       }
       if (sibs.length) rowLabels.set(0, 'Sourozenci');
@@ -386,7 +434,7 @@ const counts = {
         const top = sb ? H / 2 : H;
         dk.forEach((k, i) => {
           const b = emit(k, offs[i] + shift)[0];
-          paths.push(`<path d="${elbow(anchor, top, cx(b), b.y, rowTop(-1) - ROW / 2)}"/>`);
+          paths.push(`<path class="${spojnice(f, k.me)}" d="${elbow(anchor, top, cx(b), b.y, rowTop(-1) - ROW / 2)}"/>`);
         });
       }
       toggle('down', f, fb, dk.length > 0);
@@ -403,14 +451,14 @@ const counts = {
       togglesEl.innerHTML = toggles.join('');
       requestAnimationFrame(() => cards.forEach((el) => el.classList.remove('is-new')));
 
-      const all = [...placed.values()];
+      const all = [...placed.values()].map(naPlatne), ff = naPlatne(fb);
       const b = {
         minX: Math.min(...all.map((q) => q.x)) - 20, maxX: Math.max(...all.map((q) => q.x + q.w)) + 20,
         minY: Math.min(...all.map((q) => q.y)) - 30, maxY: Math.max(...all.map((q) => q.y + q.h)) + 20,
-        fx: cx(fb), fy: H / 2,
+        fx: cx(ff), fy: ff.y + ff.h / 2,
       };
-      svg.innerHTML = paths.join('') + labels.join('');
-      rowsEl.innerHTML = [...rowLabels].map(([g, l]) => `<span data-y="${rowTop(g) - 16}">${l}</span>`).join('');
+      svg.innerHTML = `<g${smer === 'svisle' ? '' : ' transform="matrix(0 1 -1 0 0 0)"'}>${paths.join('')}</g>${labels.join('')}`;
+      rowsEl.innerHTML = [...rowLabels].map(([g, l]) => `<span data-y="${smer === 'svisle' ? rowTop(g) - 16 : -(rowTop(g) + H)}">${l}</span>`).join('');
       if (animating) { svg.classList.remove('is-in'); requestAnimationFrame(() => svg.classList.add('is-in')); }
       else svg.classList.add('is-in', 'is-instant');
       return b;
@@ -425,9 +473,10 @@ const counts = {
       clearTimeout(movingT);
       if (moving) movingT = window.setTimeout(() => stage.classList.remove('is-moving'), 440);
       stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.s})`;
-      stage.classList.toggle('is-far', view.s < 0.34);   // mapový režim: barvy rodů místo nečitelných jmen
-      rowsEl.classList.toggle('is-hidden', view.s < 0.5);
-      rowsEl.querySelectorAll<HTMLElement>('span').forEach((s) => (s.style.transform = `translateY(${view.y + Number(s.dataset.y) * view.s}px) translateY(-50%)`));
+      stage.classList.toggle('is-far', view.s < 0.34);   // mapový režim: barvy stavu místo nečitelných jmen
+      rowsEl.classList.toggle('is-hidden', view.s < (smer === 'svisle' ? 0.5 : 0.65));
+      rowsEl.querySelectorAll<HTMLElement>('span').forEach((s) => (s.style.transform = smer === 'svisle'
+        ? `translateY(${view.y + Number(s.dataset.y) * view.s}px) translateY(-50%)` : `translateX(${view.x + Number(s.dataset.y) * view.s}px)`));
     };
     function frame(animate = true) {
       const vw = canvas.clientWidth, vh = canvas.clientHeight;
@@ -436,6 +485,12 @@ const counts = {
         // vejít se, ale ne za cenu nečitelného písma: na počítači nejméně 0,8, na mobilu 0,75 (zbytek se posune tažením)
         const fit = Math.min(1, (vw - 32) / bw, (vh - 56) / bh);
         view.s = Math.max(vw < 600 ? 0.75 : 0.8, Math.min(1, fit));
+      }
+      if (smer === 'vodorovne') {
+        view.x = bw * view.s < vw - 32 ? (vw - bw * view.s) / 2 - bounds.minX * view.s : Math.max(vw * 0.3, 120) - bounds.fx * view.s;
+        view.y = vh / 2 - bounds.fy * view.s;
+        apply(animate);
+        return;
       }
       view.x = vw / 2 - bounds.fx * view.s;
       view.y = bh * view.s < vh - 56 ? (vh - bh * view.s) / 2 - bounds.minY * view.s : vh * 0.55 - bounds.fy * view.s;
@@ -458,6 +513,76 @@ const counts = {
       userZoom = true;
       apply(false);
     }
+    /** Když se nová generace rozbalila mimo okno, posune k ní strom; rozbalenou kartu ale nechá vidět. */
+    function doVidet(id: string, dal: (n: Node) => Node[]) {
+      const okraj = 40, s = view.s, vw = canvas.clientWidth, vh = canvas.clientHeight;
+      const ja = naPlatne(placed.get(id)!);
+      const nove = dal(byId.get(id)!).flatMap((n) => placed.has(n.id) ? [naPlatne(placed.get(n.id)!)] : []);
+      if (!nove.length) return;
+      const posun = (v: number, od: number, kam: number, max: number, ja0: number, ja1: number) => {
+        if ((kam - od) * s > max - 2 * okraj) return 0;   // nevejde se celá – neodsouvat kartu, na kterou se kleplo
+        let d = 0;
+        if (v + kam * s > max - okraj) d = max - okraj - (v + kam * s);
+        if (v + d + od * s < okraj) d = okraj - (v + od * s);
+        return Math.max(okraj - (v + ja0 * s), Math.min(max - okraj - (v + ja1 * s), d));
+      };
+      const volne = 60 / s;   // místo na tlačítka dalších větví
+      const dx = posun(view.x, Math.min(...nove.map((b) => b.x)) - volne, Math.max(...nove.map((b) => b.x + b.w)) + volne, vw, ja.x, ja.x + ja.w);
+      const dy = posun(view.y, Math.min(...nove.map((b) => b.y)) - volne, Math.max(...nove.map((b) => b.y + b.h)) + volne, vh, ja.y, ja.y + ja.h);
+      if (dx || dy) { view.x += dx; view.y += dy; apply(true); }
+    }
+    /** Posune strom na kartu, která už v něm je, a krátce ji zvýrazní. */
+    function ukaz(id: string) {
+      const b = placed.get(id), el = cards.get(id);
+      if (!b || !el) return;
+      const p = naPlatne(b);
+      view.x = canvas.clientWidth / 2 - (p.x + p.w / 2) * view.s;
+      view.y = canvas.clientHeight / 2 - (p.y + p.h / 2) * view.s;
+      apply(true);
+      el.classList.add('is-ukaz');
+      setTimeout(() => el.classList.remove('is-ukaz'), 2500);
+    }
+    /** Ukáže osobu v panelu a zvýrazní její kartu; strom zůstane, jak je. */
+    function vyber(id: string, keyboard = false) {
+      const n = byId.get(id);
+      if (!n) return;
+      vybrana = n;
+      cards.forEach((el, k) => {
+        el.classList.toggle('is-vybrana', k === id && n !== focus);
+        el.tabIndex = k === id ? 0 : -1;
+      });
+      renderPanel(n);
+      panel.scrollTop = 0;
+      if (keyboard) cards.get(id)?.focus({ preventScroll: true });
+    }
+    /** Cesta od osoby `od` přes rodiče k `kam` (včetně obou), nebo null, když `kam` není její předek. */
+    function cesta(od: string, kam: string): string[] | null {
+      const odkud = new Map<string, string>([[od, '']]), fronta = [od];
+      for (const id of fronta) {
+        if (id === kam) { const c = [id]; while (odkud.get(c[0])) c.unshift(odkud.get(c[0])!); return c; }
+        for (const p of parents(byId.get(id)!)) if (!odkud.has(p.id)) { odkud.set(p.id, id); fronta.push(p.id); }
+      }
+      return null;
+    }
+    /** Najde osobu ve stromu: rozbalí k ní cestu (od nynějšího kořene, jinak od výchozí osoby), posune na ni a vybere ji. */
+    function najdi(id: string, keyboard = false) {
+      const n = byId.get(id);
+      if (!n) return;
+      if (mode === 'cas') { go(id, keyboard); return; }
+      if (!placed.has(id)) {
+        const cil = n.k ? id : n.of ?? id;   // příbuzný je vidět u svého předka
+        let c = cesta(focus.id, cil);
+        if (!c && (c = cesta(data.root, cil))) { focus = byId.get(data.root)!; zapisKoren(focus.id); }
+        if (!c) { go(id, keyboard); return; }
+        for (const x of c.slice(0, -1)) { upOpen.add(x); upClosed.delete(x); }
+        if (!n.k && n.vztah === 'sourozenec') ancSibs = true;
+        relayout(focus.id);
+        if (!placed.has(id)) { go(id, keyboard); return; }   // třeba dítě předka: strom od něj
+      }
+      vyber(id, keyboard);
+      if (view.s < 0.8) { view.s = 0.8; userZoom = true; }
+      ukaz(id);
+    }
     // překreslit, ale osobu `keepId` nechat na obrazovce na stejném místě (rozbalení větve nesmí „uskočit“)
     function relayout(keepId?: string) {
       if (mode === 'cas' && tl) { tl.render(focus); renderRange(); return; }
@@ -467,8 +592,9 @@ const counts = {
       bounds = layout();
       const after = keepId ? placed.get(keepId) : null;
       if (before && after) {
-        view.x += (before.x - after.x) * view.s;
-        view.y += (before.y - after.y) * view.s;
+        const [bx, by] = bod(before.x, before.y), [ax, ay] = bod(after.x, after.y);
+        view.x += (bx - ax) * view.s;
+        view.y += (by - ay) * view.s;
         apply(true);
       } else frame(true);
       renderRange();
@@ -487,7 +613,7 @@ const counts = {
       const mu = maxUp(focus), md = maxDown(focus);
       outUp.textContent = mu && depthUp >= mu ? `vše (${mu})` : String(Math.min(depthUp, mu));
       outDown.textContent = md && depthDown >= md ? `vše (${md})` : String(Math.min(depthDown, md));
-      sibsBox.checked = ancSibs;
+      sibsBox.checked = ancSibs && !sibsBox.disabled;
     }
     const clearBranches = () => { upOpen.clear(); upClosed.clear(); downOpen.clear(); downClosed.clear(); };
     viewEl.addEventListener('click', (e) => {
@@ -503,15 +629,29 @@ const counts = {
       else relayout(focus.id);
       saveRange();
     });
+    viewEl.addEventListener('click', (e) => {
+      const novy = (e.target as HTMLElement).closest<HTMLElement>('[data-smer]')?.dataset.smer as Smer | undefined;
+      if (!novy || novy === smer) return;
+      nastavSmer(novy); saveRange();
+      userZoom = false;
+      relayout();
+    });
     sibsBox.addEventListener('change', () => { ancSibs = sibsBox.checked; saveRange(); relayout(focus.id); });
     viewEl.addEventListener('pointerdown', (e) => e.stopPropagation());
     togglesEl.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('.ft-tg');
       if (!b || dragged) return;
+      if (b.dataset.skok) { ukaz(b.dataset.skok); return; }
       const id = b.dataset.id!, open = b.getAttribute('aria-expanded') === 'true';
       const [o, c] = b.dataset.tg === 'up' ? [upOpen, upClosed] : [downOpen, downClosed];
       if (open) { c.add(id); o.delete(id); } else { o.add(id); c.delete(id); }
+      if ('vse' in b.dataset) {
+        const dal = b.dataset.tg === 'up' ? parents : children, hotovo = new Set<string>();
+        const projdi = (n: Node) => { if (hotovo.has(n.id)) return; hotovo.add(n.id); o.add(n.id); c.delete(n.id); dal(n).forEach(projdi); };
+        projdi(byId.get(id)!);
+      }
       relayout(id);
+      if (!open && mode === 'strom') doVidet(id, b.dataset.tg === 'up' ? parents : children);
       togglesEl.querySelector<HTMLElement>(`.ft-tg[data-id="${CSS.escape(id)}"][data-tg="${b.dataset.tg}"]`)?.focus({ preventScroll: true });
     });
 
@@ -534,17 +674,21 @@ const counts = {
         <dl class="ft-p-meta">
           <div><dt>Vztah</dt><dd>${esc(rel)}${anchor ? `, ${n.vztah === 'manzel' ? '' : 'k osobě '}${personLink(anchor)}` : ''}</dd></div>
           ${line ? `<div><dt>Rod</dt><dd><span class="ft-rod-dot" style="--c:${line.color}"></span>${esc(line.name)}</dd></div>` : ''}
-          <div><dt>Doložení</dt><dd><span class="chip st-${esc(n.st)}">${STATUS[n.st] ?? n.st}</span></dd></div>
+          <div><dt>Doložení</dt><dd><span class="chip st-${esc(n.st)}">${STATUS[n.st] ?? n.st}</span>${nejiste.has(n.id) ? ' <span class="ft-dim">ale spojení s rodem vede přes pravděpodobného předka</span>' : ''}</dd></div>
           ${n.partner ? `<div><dt>${n.sex === 'F' ? 'Manžel' : 'Manželka'}</dt><dd>${esc(n.partner)}</dd></div>` : ''}
         </dl>
+        <p class="ft-p-cta ft-p-akce">
+          ${n === focus ? (n.id === data.root ? '' : `<span class="ft-dim">Strom začíná touto osobou.</span> <button type="button" class="ft-btn" data-koren="${data.root}">Zpět na celý strom</button>`)
+            : `<button type="button" class="ft-btn" data-koren="${n.id}" title="Ukáže jen tuto část: předky, sourozence a děti této osoby">Strom od této osoby</button>`}
+          ${n.k ? `<a class="ft-open" href="/osoba/${n.id}/">Celý detail${n.nr ? ` (${n.nr} ${n.nr === 1 ? 'zápis' : n.nr < 5 ? 'zápisy' : 'zápisů'})` : ''}</a>` : ''}
+        </p>
         ${facts.length ? `<ul class="ft-p-facts">${facts.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
         ${n.t ? `<p class="ft-p-text">${esc(n.t)}</p>` : ''}
         ${n.note && n.k ? `<p class="ft-p-note">${esc(n.note)}</p>` : ''}
         ${n.r?.length ? `<h3 class="ft-p-h">Zápisy</h3><ul class="ft-p-recs">${n.r.map((r) => `<li><a href="/zdroj/${encodeURIComponent(r.key)}/">${esc(r.title)}</a></li>`).join('')}</ul>` : ''}
-        ${n.k ? `<p class="ft-p-cta"><a class="ft-open" href="/osoba/${n.id}/">Otevřít stránku osoby${n.nr ? ` (${n.nr} ${n.nr === 1 ? 'zápis' : n.nr < 5 ? 'zápisy' : 'zápisů'})` : ''}</a></p>` : ''}
         ${o.length ? `<h3 class="ft-p-h">Možní příbuzní</h3><ul class="ft-p-others">${o.map((x) => `<li>${personLink(x)}</li>`).join('')}</ul>` : ''}
         <section class="ft-zazil" data-zazil="${n.id}" hidden></section>
-        <p class="ft-p-keys">Šipky ↑ ↓ ← → přesouvají mezi rodiči, dětmi a sourozenci.</p>`;
+        <p class="ft-p-keys">Šipky na klávesnici přesouvají mezi rodiči, dětmi a sourozenci.</p>`;
       fillZazil(n);
     }
     // „Co zažil/a“: dějinné události za života osoby (data časové osy se načtou až teď, strom bez nich běží dál)
@@ -585,18 +729,20 @@ const counts = {
     }
     panel.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
-      if (t.closest('[data-back]')) { renderPanel(focus); return; }
+      if (t.closest('[data-back]')) { renderPanel(vybrana); return; }
+      const koren = t.closest<HTMLElement>('[data-koren]');
+      if (koren) { userZoom = false; go(koren.dataset.koren!); return; }
       const dj = t.closest<HTMLElement>('[data-dej]');
       if (dj) { showDejInPanel(dj.dataset.dej!); return; }
       const b = t.closest<HTMLElement>('[data-go]');
-      if (b) { if (b.dataset.go === focus.id) renderPanel(focus); else go(b.dataset.go!); }
+      if (b) najdi(b.dataset.go!);
     });
 
     // ---------- přechod na osobu ----------
     function show(id: string, animate = true, keyboard = false) {
       const n = byId.get(id);
       if (!n) return;
-      focus = n;
+      focus = vybrana = n;
       if (mode === 'cas' && tl) {
         tl.render(n);
         renderRange();
@@ -613,26 +759,35 @@ const counts = {
       document.title = `${n.n} · Rodinný strom`;
       if (keyboard) cards.get(n.id)?.focus({ preventScroll: true });
     }
+    function zapisKoren(id: string) {
+      const u = new URL(location.href);
+      u.searchParams.delete('osoba');
+      u.hash = id;
+      history.pushState({ id }, '', u);
+    }
     function go(id: string, keyboard = false) {
-      if (id === focus.id) return;
-      history.pushState({ id }, '', '#' + id);
+      if (id === focus.id) { if (vybrana !== focus) vyber(id); return; }
+      zapisKoren(id);
       show(id, true, keyboard);
     }
     addEventListener('popstate', () => show(decodeURIComponent(location.hash.slice(1)) || data.root));
 
     // klávesnice
     canvas.addEventListener('keydown', (e) => {
-      const f = focus;
+      const f = mode === 'cas' ? focus : vybrana;
+      const rada = f === focus ? rowF : [...siblings(f), f].sort(byYear);
       let to: Node | undefined;
-      if (e.key === 'ArrowUp') to = parents(f)[0];
-      else if (e.key === 'ArrowDown') { const c = children(f); to = c.find((x) => x.k) ?? c[0]; }
-      else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') to = rowF[rowF.indexOf(f) + (e.key === 'ArrowLeft' ? -1 : 1)];
+      // ve vodorovném stromu jsou předci vpravo a sourozenci nad sebou
+      const [predek, potomek, vedle] = smer === 'svisle' || mode === 'cas' ? ['ArrowUp', 'ArrowDown', ['ArrowLeft', 'ArrowRight']] : ['ArrowRight', 'ArrowLeft', ['ArrowUp', 'ArrowDown']];
+      if (e.key === predek) to = parents(f)[0];
+      else if (e.key === potomek) { const c = children(f); to = c.find((x) => x.k) ?? c[0]; }
+      else if (vedle.includes(e.key)) to = rada[rada.indexOf(f) + (e.key === vedle[0] ? -1 : 1)];
       else if (e.key === 'Home') to = byId.get(data.root);
       else if (e.key === '+' || e.key === '=') { zoomBy(1.2); e.preventDefault(); return; }
       else if (e.key === '-') { zoomBy(1 / 1.2); e.preventDefault(); return; }
       else return;
       e.preventDefault();
-      if (to) go(to.id, true);
+      if (to) najdi(to.id, true);
     });
 
     // posun a přiblížení (myš, dotyk, kolečko)
@@ -706,7 +861,7 @@ const counts = {
       active = hits.length ? 0 : -1;
       renderHits();
     });
-    const pick = (n?: Node) => { if (!n) return; q.value = ''; hits = []; renderHits(); go(n.id); };
+    const pick = (n?: Node) => { if (!n) return; q.value = ''; hits = []; renderHits(); najdi(n.id); };
     q.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (!hits.length) return;
@@ -724,7 +879,7 @@ const counts = {
 
     // ---------- způsob zobrazení: Strom | V čase (?pohled=cas) ----------
     const tlEl = document.querySelector<HTMLElement>('.tl')!;
-    const modeBtns = document.querySelectorAll<HTMLButtonElement>('.ft-mode-b');
+    const modeBtns = document.querySelectorAll<HTMLButtonElement>('[data-mode]');
     let tl: Timeline | null = null;
     async function ensureTimeline() {
       if (tl) return tl;
@@ -755,7 +910,8 @@ const counts = {
         history.replaceState(history.state, '', u);
       }
       if (m === 'cas') await ensureTimeline();
-      show(focus.id, false);
+      const drive = vybrana;
+      show(m === 'cas' ? drive.id : focus.id, false);
     }
     modeBtns.forEach((b) => b.addEventListener('click', () => { if (b.dataset.mode !== mode) setMode(b.dataset.mode as 'strom' | 'cas'); }));
 
@@ -764,11 +920,15 @@ const counts = {
     const wantCas = new URLSearchParams(location.search).get('pohled') === 'cas';
     show(byId.has(start) ? start : data.root, false);
     if (wantCas) setMode('cas', false);
+    else {   // odkaz „Zobrazit ve stromu“ ze stránky osoby
+      const osoba = new URLSearchParams(location.search).get('osoba');
+      if (osoba && byId.has(osoba)) najdi(osoba);
+    }
   </script>
 </Base>
 
 <style is:global>
-  .ft { --ft-ink: #3b2e22; --ft-rel: #f6f1e8; --ft-wire: #c9bba7; --ft-focus: #e0952f; display: flex; flex-direction: column; height: calc(100dvh - 58px); }
+  .ft { --ft-ink: #3b2e22; --ft-rel: #f6f1e8; --ft-wire: #c9bba7; --ft-focus: #e0952f; display: flex; flex-direction: column; height: calc(100dvh - 62px); }
   .ft-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
   .ft-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; padding: 0.6rem 1.1rem; background: var(--paper); border-bottom: 1px solid var(--line); }
@@ -800,32 +960,45 @@ const counts = {
   .ft-lines.is-in { opacity: 1; transition: opacity 260ms ease-out 140ms; }
   .ft-lines.is-instant { transition: none; }
   .ft-lines path { fill: none; stroke: var(--ft-wire); stroke-width: 1.5; }
+  .ft-lines path[class^='s-'] { stroke: var(--s); stroke-width: 2.2; stroke-dasharray: var(--s-cara); }
   .ft-lines path.ft-sp { stroke: #a8977f; stroke-width: 1.5; }
   .ft-lines path.ft-dash { stroke-dasharray: 3 4; }
   .ft-x { font: italic 12px var(--serif); fill: #8a7660; text-anchor: middle; }
   .ft-rows { position: absolute; left: 0; top: 0; pointer-events: none; }
   .ft-rows span { position: absolute; left: 0.75rem; top: 0; white-space: nowrap; font-size: 0.78rem; font-weight: 600; color: #7d705f; padding: 0.15rem 0.5rem; background: rgba(251, 248, 242, 0.9); border-radius: 6px; }
   .ft-rows span { font-size: 0.74rem; }
+  .je-vodorovne .ft-rows span { left: 0; top: 0.5rem; }
+  .je-vodorovne .ft-x { text-anchor: start; }
 
 
-  .ft-card { position: absolute; left: 0; top: 0; width: 176px; height: 66px; transform: translate(var(--x), var(--y)); display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 0 2rem 0 0.85rem; text-align: left; font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; box-shadow: 0 1px 0 rgba(59, 46, 34, 0.04); transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out, box-shadow 0.15s, border-color 0.15s, background 0.15s; }
-  .ft-card.is-small { width: 152px; height: 56px; padding-left: 0.7rem; }
+  .ft-card { position: absolute; left: 0; top: 0; width: var(--w); height: var(--h); transform: translate(var(--x), var(--y)); display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 0 2rem 0 0.85rem; text-align: left; font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; box-shadow: 0 1px 0 rgba(59, 46, 34, 0.04); transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out, box-shadow 0.15s, border-color 0.15s, background 0.15s; }
+  .ft-card.is-small { padding-left: 0.8rem; }
   .ft-card.is-new { opacity: 0; transform: translate(var(--x), calc(var(--y) + 6px)) scale(0.97); transition: none; }
   .ft-card.is-gone { opacity: 0; pointer-events: none; }
   .ft-card:hover { border-color: #cdbfa8; box-shadow: 0 6px 16px rgba(59, 46, 34, 0.12); }
   .ft-card:focus-visible { outline: 3px solid var(--ft-focus); outline-offset: 2px; }
-  .ft-card.is-anc { border-color: #b9a98f; }
-  .ft-card.is-rel { background: var(--ft-rel); border-color: var(--line); }
-  .ft-card.is-focus { border: 2px solid var(--ft-ink); box-shadow: 0 10px 28px rgba(59, 46, 34, 0.18); }
+  /* stav: barva + typ čáry + popisek, ať je čitelný i bez barev; předek má navíc pruh a podbarvení, příbuzný ne */
+  .ft .s-doc { --s: #3f7d4a; --s-text: #2f6a3a; --s-bg: #f0f8f0; --s-typ: solid; --s-cara: none; }
+  .ft .s-prob { --s: #c98a1f; --s-text: #875708; --s-bg: #fff7e3; --s-typ: dashed; --s-cara: 6 4; }
+  .ft .s-fam { --s: #5b86b0; --s-text: #3e6488; --s-bg: #eff5fb; --s-typ: dotted; --s-cara: 2 3; }
+  .ft .s-unk { --s: #a9a196; --s-text: #6f675d; --s-bg: #f1ede6; --s-typ: dotted; --s-cara: 2 5; }
+  .ft-card.is-anc { background: var(--s-bg); border: 1.5px var(--s-typ) var(--s); }
+  .ft-card.is-anc::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--s); border-radius: 8px 0 0 8px; }
+  .ft-card.is-rel { background: var(--ft-rel); border: 1px var(--s-typ) var(--s); }
+  .ft-card.s-prob .ft-name { font-style: italic; }
+  .ft-stav { font-size: 11px; line-height: 1.2; font-weight: 600; color: var(--s-text); white-space: nowrap; margin-right: -1.4rem; }
+  .ft-card.is-tiny .ft-stav { font-size: 10.5px; margin-right: -0.8rem; letter-spacing: -0.01em; }
+  .ft-card.is-vybrana { outline: 3px solid var(--ft-focus); outline-offset: 1px; }
+  .ft-card.is-ukaz { outline: 4px solid #d7302a; outline-offset: 3px; }
+  .ft-card.is-focus { outline: 2px solid var(--ft-ink); outline-offset: 1px; box-shadow: 0 10px 28px rgba(59, 46, 34, 0.18); }
   .ft-name { font: 15px/1.2 var(--serif); color: var(--ft-ink); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .ft-card.is-small .ft-name { font-size: 13.5px; }
-  .ft-card.is-tiny { width: 128px; padding-left: 0.6rem; padding-right: 1.4rem; }
+  .ft-card.is-tiny { padding-left: 0.7rem; padding-right: 1.1rem; }
   .ft-card.is-tiny .ft-name { font-size: 12.5px; }
   .ft-card.is-tiny .ft-years { font-size: 11px; }
-  .ft-card.is-unsure .ft-name { font-style: italic; }
   .ft-years { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ft-rod { position: absolute; top: 9px; right: 9px; width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px #fff; }
-  .ft-ghost { position: absolute; left: 0; top: 0; width: 176px; height: 66px; transform: translate(var(--x), var(--y)); display: grid; place-items: center; text-align: center; font-size: 12px; line-height: 1.3; color: #8a8278; border: 1px dashed #cfc5b6; border-radius: 10px; }
+  .ft-ghost { position: absolute; left: 0; top: 0; width: var(--w); height: var(--h); transform: translate(var(--x), var(--y)); display: grid; place-items: center; text-align: center; font-size: 12px; line-height: 1.3; color: #8a8278; border: 1px dashed #cfc5b6; border-radius: 10px; }
 
   .ft-toggles { position: absolute; left: 0; top: 0; }
   .ft-stage.is-moving .ft-toggles { opacity: 0; }
@@ -844,20 +1017,23 @@ const counts = {
   .ft-sbtn:active { transform: translateY(1px); }
   .ft-sbtn:focus-visible, .ft-check input:focus-visible { outline: 3px solid var(--ft-focus); outline-offset: 2px; }
   .ft-check { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; color: var(--ink); }
+  .ft-check.je-prazdny { opacity: 0.55; cursor: default; }
   .ft-check input { width: 1rem; height: 1rem; accent-color: var(--ft-ink); margin: 0; }
   .ft-view-acts { display: flex; gap: 0.3rem; }
   .ft-btn-s { font-size: 0.82rem; padding: 0.28rem 0.6rem; }
 
-  .ft-stage.is-far .ft-card { background: color-mix(in srgb, var(--rc) 70%, #fff); border-color: color-mix(in srgb, var(--rc) 80%, #3b2e22); }
-  .ft-stage.is-far .ft-card.is-rel { background: color-mix(in srgb, var(--rc) 22%, #fff); border-color: color-mix(in srgb, var(--rc) 45%, #fff); }
+  .ft-stage.is-far .ft-card.is-anc { background: color-mix(in srgb, var(--s) 60%, #fff); }   /* z dálky zbude aspoň barva stavu */
+  .ft-stage.is-far .ft-card.is-rel { background: color-mix(in srgb, var(--s) 18%, #fff); }
   .ft-stage.is-far .ft-card.is-focus { background: var(--ft-ink); border-color: var(--ft-ink); box-shadow: 0 0 0 14px rgba(224, 149, 47, 0.45); }
   .ft-stage.is-far .ft-card > span, .ft-stage.is-far .ft-toggles, .ft-stage.is-far .ft-x { visibility: hidden; }
   .ft-stage.is-far .ft-lines path { stroke-width: 4; }
   .ft-rows.is-hidden { display: none; }
   .ft-legend { position: absolute; left: 0.9rem; bottom: 0.8rem; display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0; padding: 0.4rem 0.75rem; list-style: none; font-size: 0.8rem; color: var(--muted); background: rgba(251, 248, 242, 0.92); border: 1px solid var(--line); border-radius: 8px; }
   .ft-legend li { display: flex; align-items: center; gap: 0.4rem; }
-  .ft-sw { width: 16px; height: 11px; border-radius: 3px; background: #fff; border: 1px solid #b9a98f; }
-  .ft-sw-rel { background: var(--ft-rel); border-color: var(--line); }
+  .ft-legend li[class^='s-'] { color: var(--s-text); }
+  .ft-sw { width: 24px; height: 13px; border-radius: 3px; background: var(--s-bg); border: 2px var(--s-typ) var(--s); border-left: 6px solid var(--s); }
+  .ft-sw-rel { background: var(--ft-rel); border: 1px solid #b9a98f; }
+  .ft.is-cas .ft-smer { display: none; }
 
   .ft-panel { overflow-y: auto; padding: 1.3rem 1.4rem 2rem; background: var(--paper); border-left: 1px solid var(--line); }
   .ft-p-name { font-size: 1.55rem; margin: 0; border: 0; padding: 0; text-wrap: balance; }
@@ -876,6 +1052,7 @@ const counts = {
   .ft-p-recs, .ft-p-others { margin: 0; padding: 0; list-style: none; font-size: 0.9rem; }
   .ft-p-recs li, .ft-p-others li { padding: 0.25rem 0; }
   .ft-p-cta { margin: 1.2rem 0 0; }
+  .ft-p-akce { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
   .ft-open { display: inline-block; background: var(--ft-ink); color: #fbf3e6; text-decoration: none; padding: 0.5rem 0.95rem; border-radius: 8px; font-weight: 600; font-size: 0.92rem; transition: background 0.15s; }
   .ft-open:hover { background: #5a4632; color: #fff; }
   .ft-open:focus-visible { outline: 3px solid var(--ft-focus); outline-offset: 2px; }

@@ -385,6 +385,11 @@ def parse_years(y):
     y = (y or "").strip()
     if not re.search(r"\d{4}", y):
         return None, None, None
+    if re.match(r"(žil|dolož|zmiň|uvád)", y, re.I):   # „žil 1710 – 1720“, „doložena 1680–1685“ = zmínky, ne narození a úmrtí
+        zminka = _clean(parse_date(y))
+        if zminka and zminka.get("q") == "mezi":
+            del zminka["q"]
+        return None, None, zminka
     parts = re.split(r"\s*[–—]\s*|,\s*(?=†)", y, maxsplit=1)
     head, tail = (parts + [""])[:2]
     if y.startswith("†"):
@@ -465,12 +470,16 @@ def timeline_data(tree, people, recs, places_rx):
                 ev["pl"] = pl
             evs.append(ev)
         yb, yd, alive = parse_years(n.get("y", ""))
+        kde = {}   # kde v textu stojí narození a sňatek
         if text:   # příbuzní ze SIDE: narození, křest a úmrtí z textu (pole y má přednost – text zmiňuje i jiné lidi)
             for kind, rx in (("b", r"(?:\*|pokřt\w*|narozen\w*)\s*(?:a pokř\.\s*)?"), ("d", r"(?:†|zemřel\w*)\s*")):
-                for m in re.finditer(rx, text):
+                for m in re.finditer(rx, text, re.I):   # i „Pokřtěna …“ na začátku věty
                     dt = parse_date(text[m.end():m.end() + 30])
                     ref = yb if kind == "b" else yd
+                    if kind == "b" and dt and yd and dt["y"] > yd["y"]:   # „Karel narozený 1805 dostal po něm jméno“
+                        continue
                     if dt and dt["at"] < 8 and (ref is None or ref["y"] == dt["y"]):
+                        kde[kind] = m.start()
                         snip = re.split(r"[,;()]", text[m.end() + dt["at"]:m.end() + 40])[0]
                         evs.append(dict(k=kind, t=(text[m.start():m.end() + dt["at"]] + snip).strip(" ,;:"), **_clean(dt)))
                         break
@@ -482,7 +491,13 @@ def timeline_data(tree, people, recs, places_rx):
                     x = min(cands, key=lambda c: c[0])[1]
                     dt = parse_date(x.group(0))
                     evs.append(dict(k="m", t=text[max(0, m.start() - 20):m.end() + 30].strip(" ,;"), **_clean(dt)))
+                    kde["m"] = m.start()
                     break
+            nar = yb or next((e for e in evs if e["k"] == "b"), None)
+            sn = next((e for e in evs if e["k"] == "m"), None)
+            if nar and sn and sn["y"] < nar["y"] + 12:   # jedno z dat patří rodičům nebo dítěti: platí to, co je v textu dřív
+                cizi = "m" if yb or kde.get("b", 0) < kde["m"] else "b"
+                evs = [e for e in evs if e["k"] != cizi]
         rkeys = (p["records"] if p else [x["key"] for x in n.get("r", [])])
         for key in rkeys:
             dt = rec_date.get(key)
@@ -511,7 +526,7 @@ def timeline_data(tree, people, recs, places_rx):
         if not d and yd:
             d = dict(k="d", t=n.get("y", ""), **yd)
         if alive:
-            evs.append(dict(k="f", t="žil(a) ještě " + str(alive["y"]), **alive))
+            evs.append(dict(k="f", t="žil(a) ještě " + str(alive["y"]) if alive.get("q") == "po" else n["y"], **alive))
         evs.sort(key=lambda e: (_ord(e), "bmrfd".index(e["k"])))
         dated = [e for e in evs if e.get("y")]
         if not dated and not b and not d:
@@ -554,7 +569,8 @@ def timeline_data(tree, people, recs, places_rx):
             pd = out.get(par, {}).get("d")
             if pb and pb.get("q") not in ("před", "po"):
                 age = cb["y"] - pb["y"]
-                if age < 14 or age > (70 if byid[par].get("sex") == "M" else 50):
+                vule = 5 if {pb.get("q"), cb.get("q")} & {"asi", "snad"} else 0   # rok odhadnutý z věku při úmrtí
+                if age < 14 or age > (70 if byid[par].get("sex") == "M" else 50) + vule:
                     odd.append(f"{byid[par]['n']} → {byid[sid]['n']}: rodiči by bylo {age} let")
             if pd and pd.get("q") not in ("po",) and pd["y"] < cb["y"] - (1 if byid[par].get("sex") == "M" else 0):
                 odd.append(f"{byid[par]['n']} († {pd['y']}) → {byid[sid]['n']} (* {cb['y']}): narození po úmrtí rodiče")

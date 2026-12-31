@@ -297,7 +297,8 @@ P = {
  10: dict(n="Josef Nový", y="1850–1900", st="doc", f=["TÁŽ OSOBA jako 6"]),
  11: dict(n="Anna Stará", y="1855–1900", st="doc", f=["TÁŽ OSOBA jako 7"]),
 }
-SIDE = [dict(k=2, n="Petr Malý (1925–2001)", t="bratr"), dict(k=6, n="Karel Nový (1855–1900)", t="bratr Josefa")]
+SIDE = [dict(k=2, n="Petr Malý (1925–2001)", t="bratr"), dict(k=6, n="Karel Nový (1855–1900)", t="bratr Josefa"),
+        dict(k=2, n="Eva Malá", y="* 1990", vztah="pribuzny", t="neteř")]
 SAME = {10: 6, 11: 7}
 '''
 
@@ -343,6 +344,7 @@ def test_umely():
     ok("úmrtí 1950: doplněk „na tuberkulózu“ ani jako poznámka u úmrtí",
        not any("tuberkul" in n["val"] for n in sub(first(jan, "DEAT"), "NOTE")))
     ok("boční příbuzný z poslední doby vynechán", not any("Petr Malý" in n["val"] for n in sub(jan, "NOTE")))
+    ok("žijící boční příbuzný s rokem jen v poli y vynechán", not any("Eva Malá" in n["val"] for n in sub(jan, "NOTE")))
     ok("boční příbuzný starší exportován", any("Karel Nový" in n["val"] for n in sub(recs["@I6@"], "NOTE")))
     ok("svatební fotka u obou manželů", "OBJE" in tags(jan) and "OBJE" in tags(recs["@I3@"]))
     ok("fotka s žijící osobou vynechána", "media/rodina_1995.jpg" not in files)
