@@ -7,7 +7,7 @@ import ast, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "..", "skills", "rodokmen", "tools", "export_web.py")
 CHCI = {"SIDE_VZTAH", "tree_data", "_DATE_FULL", "_DATE_MY", "_DATE_Y", "_QUAL", "_MONTHS", "parse_date", "_clean",
-        "parse_years", "_EV_SYM", "fact_event"}
+        "parse_years", "_EV_SYM", "fact_event", "_place", "_ord", "timeline_data"}
 ns = {"re": re, "slugify": lambda s: s.lower().replace(" ", "-")}
 for uzel in ast.parse(open(SRC, encoding="utf-8").read()).body:   # jen potřebné funkce, export se nespustí
     jmena = {uzel.name} if isinstance(uzel, ast.FunctionDef) else \
@@ -35,6 +35,10 @@ over("číslo domu není rok", datum("bydlel v čp. 1650"), None)
 over("rozmezí", datum("1781–1783"), dict(y=1781, y2=1783, q="mezi"))
 over("roky", ns["parse_years"]("1746–1825"), (dict(y=1746), dict(y=1825), None))
 over("po = ještě žil", ns["parse_years"]("– po 1921"), (None, None, dict(y=1921, q="po")))
+over("žil = zmínky, ne narození a úmrtí", ns["parse_years"]("žil 1710 – 1720"), (None, None, dict(y=1710, y2=1720)))
+over("žila v jednom roce", ns["parse_years"]("žila 1750"), (None, None, dict(y=1750)))
+over("doložena", ns["parse_years"]("doložena 1680–1685"), (None, None, dict(y=1680, y2=1685)))
+over("žil bez čitelného roku", ns["parse_years"]("žil v čp. 1650"), (None, None, None))
 over("fakt o jiném člověku", ns["fact_event"]("1. manžel Jan († před 1864)"), None)
 
 
@@ -55,5 +59,18 @@ over("sourozenec má stejné rodiče", uzly["bratr"]["p"], ["otec", "matka"])
 over("dítě předka", uzly["dcera"]["p"], ["otec", "matka"])
 over("další manželka je u předka", uzly["otec"]["sp"], ["matka", "druhá-žena"])
 over("příbuzný bez vztahu ve stromu není", len(uzly), 6)
+
+
+# text příbuzného zmiňuje i data jiných lidí
+def cas(text, y="", **kw):
+    data, _, divne = ns["timeline_data"](dict(root="x", nodes=[dict(id="x", n="X", t=text, y=y, **kw)]), {}, {}, [])
+    return "".join(sorted({e["k"] for e in data.get("x", dict(ev=[]))["ev"]})), divne
+
+
+over("svatba rodičů není jeho", cas("Pokřtěn 5. 6. 1801, první dítě Jana (sňatek 1. 9. 1800).", "† 1801"), ("b", []))
+over("svatba rodičů, rok v y", cas("Sestra; tři roky po svatbě rodičů (1840).", "* 1843"), ("b", []))
+over("křest dcery není její", cas("Dne 2. 5. 1690 se vdala za Petra; dcera byla pokřtěna 7. 8. 1695."), ("m", []))
+over("mladší bratr narozený po jeho smrti", cas("Zemřel 10. 1. 1802. Karel narozený 1805 dostal jméno po něm.", "† 1802"), ("d", []))
+over("vlastní křest i svatba zůstanou", cas("Pokřtěna 1. 2. 1700, vdala se 3. 4. 1722."), ("bm", []))
 print("strom: v pořádku" if not chyby else f"strom: {chyby} chyb")
 sys.exit(1 if chyby else 0)
